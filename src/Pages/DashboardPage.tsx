@@ -1,5 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import type { Resource, ResourceCategory, ResourceStatus } from '../Interfaces/Resource';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import type {
+  Resource,
+  ResourceCategory,
+  ResourcePriority,
+  ResourceStatus,
+} from '../Interfaces/Resource';
 import { StatsPanel } from '../Components/StatsPanel';
 import { ResourceForm } from '../Components/ResourceForm';
 import { ResourceCard } from '../Components/ResourceCard';
@@ -39,6 +44,12 @@ const INITIAL_RESOURCES: Resource[] = [
   },
 ];
 
+const PRIORITY_WEIGHT: Record<ResourcePriority, number> = {
+  Yüksek: 3,
+  Orta: 2,
+  Düşük: 1,
+};
+
 export const DashboardPage: React.FC = () => {
   const [resources, setResources] = useState<Resource[]>(() => {
     const saved = localStorage.getItem(STORAGE_KEY);
@@ -56,6 +67,10 @@ export const DashboardPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Tümü');
   const [selectedStatus, setSelectedStatus] = useState<string>('Tümü');
+  const [sortBy, setSortBy] = useState<'newest' | 'priority'>('newest');
+  const [importFeedback, setImportFeedback] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(resources));
@@ -111,8 +126,52 @@ export const DashboardPage: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  const filteredResources = useMemo(() => {
-    return resources.filter((item) => {
+  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const parsed = JSON.parse(event.target?.result as string);
+        if (!Array.isArray(parsed)) {
+          throw new Error('Geçersiz format');
+        }
+
+        const validItems: Resource[] = parsed
+          .filter((item) => item && typeof item.title === 'string')
+          .map((item, idx) => ({
+            id: `${Date.now()}-${idx}`,
+            title: String(item.title),
+            url: typeof item.url === 'string' ? item.url : '',
+            category: item.category || 'Siber Güvenlik',
+            status: item.status || 'Okunacak',
+            priority: item.priority || 'Orta',
+            notes: typeof item.notes === 'string' ? item.notes : '',
+            createdAt: item.createdAt || new Date().toISOString(),
+          }));
+
+        if (validItems.length === 0) {
+          setImportFeedback('Dosyada geçerli kaynak kaydı bulunamadı.');
+          return;
+        }
+
+        setResources((prev) => [...validItems, ...prev]);
+        setImportFeedback(`${validItems.length} adet kaynak başarıyla içe aktarıldı.`);
+      } catch {
+        setImportFeedback('Hatalı JSON dosyası. Lütfen geçerli bir DevVault yedeği seçin.');
+      } finally {
+        if (fileInputRef.current) {
+          fileInputRef.current.value = '';
+        }
+        setTimeout(() => setImportFeedback(null), 4000);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const filteredAndSortedResources = useMemo(() => {
+    const filtered = resources.filter((item) => {
       const matchesSearch =
         item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         item.notes.toLowerCase().includes(searchQuery.toLowerCase());
@@ -122,7 +181,15 @@ export const DashboardPage: React.FC = () => {
         selectedStatus === 'Tümü' || item.status === selectedStatus;
       return matchesSearch && matchesCategory && matchesStatus;
     });
-  }, [resources, searchQuery, selectedCategory, selectedStatus]);
+
+    if (sortBy === 'priority') {
+      return [...filtered].sort(
+        (a, b) => PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority]
+      );
+    }
+
+    return filtered;
+  }, [resources, searchQuery, selectedCategory, selectedStatus, sortBy]);
 
   const categories: ('Tümü' | ResourceCategory)[] = [
     'Tümü',
@@ -151,17 +218,39 @@ export const DashboardPage: React.FC = () => {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportJson}
-            className="self-start sm:self-auto text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3.5 py-2 rounded-lg transition-colors"
-          >
-            JSON Olarak Dışa Aktar ↓
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json"
+              onChange={handleImportJson}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-2 rounded-lg transition-colors"
+            >
+              JSON İçe Aktar ↑
+            </button>
+            <button
+              type="button"
+              onClick={handleExportJson}
+              className="text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3.5 py-2 rounded-lg transition-colors"
+            >
+              JSON Olarak Dışa Aktar ↓
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {importFeedback && (
+          <div className="mb-4 px-4 py-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-semibold text-indigo-800">
+            {importFeedback}
+          </div>
+        )}
+
         <StatsPanel resources={resources} />
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -205,9 +294,18 @@ export const DashboardPage: React.FC = () => {
                 <option value="İnceleniyor">İnceleniyor</option>
                 <option value="Tamamlandı">Tamamlandı</option>
               </select>
+
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as 'newest' | 'priority')}
+                className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="newest">Sırala: En Yeni</option>
+                <option value="priority">Sırala: Öncelik</option>
+              </select>
             </div>
 
-            {filteredResources.length === 0 ? (
+            {filteredAndSortedResources.length === 0 ? (
               <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-12 text-center">
                 <p className="text-slate-600 font-semibold">Gösterilecek kaynak bulunamadı.</p>
                 <p className="text-xs text-slate-400 mt-1">
@@ -216,7 +314,7 @@ export const DashboardPage: React.FC = () => {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredResources.map((resource) => (
+                {filteredAndSortedResources.map((resource) => (
                   <ResourceCard
                     key={resource.id}
                     resource={resource}
